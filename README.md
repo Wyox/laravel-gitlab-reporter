@@ -141,6 +141,26 @@ are cut at 10000 characters.
 When a report can't be sent (GitLab unreachable, token rejected, ...) a warning is written to your application log. When
 the `rate-limit` is reached, a warning is logged once per minute.
 
+# Queued jobs
+
+An exception thrown in a queued job is reported with the job's class, queue, connection and attempt instead of the
+worker's command line. It is deduplicated on the job class, so restarting the workers (Horizon gives its supervisors a
+random name on every start) doesn't open a new issue for the same error.
+
+The worker only passes an exception to the exception handler when an attempt throws. A job that times out or runs out
+of attempts, and exceptions Laravel never reports (validation errors, HTTP exceptions), only end up in `failed_jobs`.
+To report every final failure, add a `Queue::failing` listener, for example in `AppServiceProvider::boot()`:
+
+```php
+Queue::failing(function (\Illuminate\Queue\Events\JobFailed $event) {
+    if (app()->bound('gitlab.report')) {
+        app('gitlab.report')->report($event->exception);
+    }
+});
+```
+
+A failure reported by both this listener and the exception handler is sent to GitLab once.
+
 # Duplicate issues and recurrences
 
 Exceptions are deduplicated using a hash of the route (the template, e.g. `users/{user}`, not the concrete path or the

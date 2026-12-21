@@ -1,5 +1,18 @@
 # Changelog
 
+## 3.2.0
+
+### Added
+- Exceptions in queued jobs are reported as a job incident: the summary names the job, queue, connection and attempt,
+  and the issue is deduplicated on the job class instead of the worker's command line, so a Horizon restart no longer
+  opens a new issue for the same error. Existing open issues for job errors get one new issue.
+- Final job failures can be reported from a `Queue::failing` listener (see README), which covers timeouts, exhausted
+  attempts and exceptions Laravel doesn't report.
+
+### Fixed
+- An exception reported twice in one process, for example by a failing-job listener and the exception handler, is sent
+  to GitLab once.
+
 ## 3.1.0
 
 ### Security

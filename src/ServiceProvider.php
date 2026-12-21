@@ -6,6 +6,8 @@ use Gitlab\Client;
 use Gitlab\HttpClient\Builder;
 use GuzzleHttp\Client as Guzzle;
 use GuzzleHttp\Psr7\HttpFactory;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobFailed;
 
 /**
  * Class ServiceProvider.
@@ -20,6 +22,15 @@ class ServiceProvider extends \Illuminate\Support\ServiceProvider
         $this->publishes([
             __DIR__ . '/../config/gitlab-report.php' => config_path('gitlab-report.php'),
         ], 'gitlab-report');
+
+        // Both events fire before the worker hands the exception to the exception handler, and before the
+        // application's own `Queue::failing` listeners, since package providers boot first.
+        $this->app['events']->listen(JobExceptionOccurred::class, function (JobExceptionOccurred $event) {
+            $this->app->make(GitlabReportService::class)->rememberJob($event->exception, $event->job);
+        });
+        $this->app['events']->listen(JobFailed::class, function (JobFailed $event) {
+            $this->app->make(GitlabReportService::class)->rememberJob($event->exception, $event->job);
+        });
     }
 
     /**

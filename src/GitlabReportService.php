@@ -6,6 +6,7 @@ namespace Wyox\GitlabReport;
 use Gitlab\Client;
 use Gitlab\HttpClient\Builder;
 use Http\Client\Common\Plugin\RedirectPlugin;
+use Illuminate\Contracts\Queue\Job;
 use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Cache;
@@ -13,8 +14,10 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Throwable;
+use WeakMap;
 use Wyox\GitlabReport\Incidents\CommandIncident;
 use Wyox\GitlabReport\Incidents\Incident;
+use Wyox\GitlabReport\Incidents\JobIncident;
 use Wyox\GitlabReport\Incidents\RequestIncident;
 
 class GitlabReportService
@@ -68,6 +71,17 @@ class GitlabReportService
      */
     private string $labels;
 
+    /**
+     * @var WeakMap<Throwable, Job> The queued job each exception was thrown in, filled from the queue events.
+     */
+    private WeakMap $jobs;
+
+    /**
+     * @var WeakMap<Throwable, true> Exceptions already reported: a job failure reaches report() both from a
+     * `Queue::failing` hook and from the worker's exception handler.
+     */
+    private WeakMap $reported;
+
 
     /**
      * GitlabReportService constructor.
@@ -85,6 +99,8 @@ class GitlabReportService
 
         $this->labels = !empty($config['labels']) ? $config['labels'] : '';
         $this->config = $config;
+        $this->jobs = new WeakMap();
+        $this->reported = new WeakMap();
 
         return $this;
     }
@@ -100,15 +116,24 @@ class GitlabReportService
     public function report(Throwable $exception): void
     {
 
+        if (isset($this->reported[$exception])) {
+            return;
+        }
+
         try {
             // Can we report this exception?
             if ($this->canReport($exception)) {
+                $this->reported[$exception] = true;
+                $job = $this->jobs[$exception] ?? null;
+
                 /**
                  * @var Incident $incident
                  */
-                $incident = app()->runningInConsole()
-                    ? new CommandIncident($exception, $this->redactArgv($_SERVER['argv'] ?? []))
-                    : $this->requestIncident($exception, $this->request());
+                $incident = match (true) {
+                    $job !== null => new JobIncident($exception, $job),
+                    app()->runningInConsole() => new CommandIncident($exception, $this->redactArgv($_SERVER['argv'] ?? [])),
+                    default => $this->requestIncident($exception, $this->request()),
+                };
 
                 // Report incident
                 $this->reportIncident($incident);
@@ -116,6 +141,14 @@ class GitlabReportService
         } catch (Throwable $e) {
             $this->logFailure($e);
         }
+    }
+
+    /**
+     * Links an exception to the queued job it was thrown in, so its report names the job instead of the worker.
+     */
+    public function rememberJob(Throwable $exception, Job $job): void
+    {
+        $this->jobs[$exception] = $job;
     }
 
     /**
